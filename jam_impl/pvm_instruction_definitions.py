@@ -34,9 +34,13 @@ def fallthrough():
     pass
 
 
-def ecalli():
-    # TODO: host function to be called here
-    pass
+def ecalli(imm: int):
+    # A.2 row 10 (pvm.tex:264): ε = ℏ × ν_X — the immediate is the host-call
+    # identifier. The Ψ loop / HostDispatch (item 8) services it and advances
+    # at ı + 1 + skip(ı) (pvm.tex:729) unless its verdict ends the machine
+    # (pvm.tex:738); the row's gas (1) is charged by the step's tail, the
+    # host fee is not ours.
+    return "host", imm
 
 
 def load_imm_64(registers: list, r_A: int, value: int):
@@ -135,25 +139,25 @@ def store_u64(registers: list, reg_addr: int, memory: Memory, mem_addr: int):
 def store_imm_ind_u8(
     registers: list, reg_addr: int, memory: Memory, imm1: int, imm2: int
 ):
-    memory.write(reg_addr + imm1, [imm2 % 2**8])
+    memory.write(registers[reg_addr] + imm1, [imm2 % 2**8])
 
 
 def store_imm_ind_u16(
     registers: list, reg_addr: int, memory: Memory, imm1: int, imm2: int
 ):
-    memory.write(reg_addr + imm1, list(util.u16(imm2 % 2**16)))
+    memory.write(registers[reg_addr] + imm1, list(util.u16(imm2 % 2**16)))
 
 
 def store_imm_ind_u32(
     registers: list, reg_addr: int, memory: Memory, imm1: int, imm2: int
 ):
-    memory.write(reg_addr + imm1, list(util.u32(imm2 % 2**32)))
+    memory.write(registers[reg_addr] + imm1, list(util.u32(imm2 % 2**32)))
 
 
 def store_imm_ind_u64(
     registers: list, reg_addr: int, memory: Memory, imm1: int, imm2: int
 ):
-    memory.write(reg_addr + imm1, list(util.u32(imm2 % 2**64)))
+    memory.write(registers[reg_addr] + imm1, list(util.u64(imm2 % 2**64)))
 
 
 def load_imm_jump(i: int, offset: int, registers: list, reg_addr: int, imm: int):

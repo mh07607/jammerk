@@ -15,11 +15,64 @@ MAX_INSTRUCTION_LENGTH = 24
 # six register branches (branch_eq..branch_ge_s), load_imm_jump_ind. Numbers
 # identical on 0.8.0.
 TERMINATION_OPCODE_NUMBERS = [
-    0, 1, 40, 50,
-    80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90,
-    170, 171, 172, 173, 174, 175,
+    0,
+    1,
+    40,
+    50,
+    80,
+    81,
+    82,
+    83,
+    84,
+    85,
+    86,
+    87,
+    88,
+    89,
+    90,
+    170,
+    171,
+    172,
+    173,
+    174,
+    175,
     180,
 ]
+# Memory-touching opcodes → their A.2 window width in octets (the other 109
+# opcodes never subscript RAM; 131-161 ALU-imm handlers take memory but ignore
+# it). Sources: pvm.tex tables (0.7.2), the addressing families.
+MEMORY_OCTET_WIDTHS = {
+    30: 1,
+    31: 2,
+    32: 4,
+    33: 8,  # store_imm
+    52: 1,
+    53: 1,
+    54: 2,
+    55: 2,
+    56: 4,
+    57: 4,
+    58: 8,  # load
+    59: 1,
+    60: 2,
+    61: 4,
+    62: 8,  # store
+    70: 1,
+    71: 2,
+    72: 4,
+    73: 8,  # store_imm_ind
+    120: 1,
+    121: 2,
+    122: 4,
+    123: 8,  # store_ind
+    124: 1,
+    125: 1,
+    126: 2,
+    127: 2,
+    128: 4,
+    129: 4,
+    130: 8,  # load_ind
+}
 MEMORY_SIZE = 2**32
 MEMORY_PAGE_SIZE = 2**12
 MEMORY_PAGES = MEMORY_SIZE // MEMORY_PAGE_SIZE  # pages in the full 32-bit address space
@@ -63,7 +116,7 @@ class Memory:
     access: dict[int, str]
     heap_floor: int = 0
 
-    # The access gate is per-instruction, not per-call (GP 0.8.0 pvm.tex:168-178):
+    # The access gate is per-instruction, not per-call (GP 0.7.2 pvm.tex:137-145):
     # all-or-nothing over the instruction's inspection and mutation subscripts —
     # PANIC when min(x) mod 2^32 < 2^16 even for W pages, else FAULT carrying the
     # base address Z_P * floor(min(x) mod 2^32 / Z_P), state unchanged. read/write
@@ -100,9 +153,35 @@ class PVMState:
     instruction_register: int
 
 
+# A.3 (pvm.tex:139-145): the memory-access gate ε^μ — all-or-nothing over the
+# instruction's FULL inspection ∪ mutation subscript set, each octet judged
+# mod 2^32 (inspection passes on any access flag, mutation needs W). Once an
+# offending index exists, this verdict singly replaces the instruction's:
+# min(x) mod 2^32 < 2^16 → panic (regardless of the apparent accessibility,
+# pvm.tex:137); otherwise a fault carrying the lowest offending octet's PAGE
+# base address. State — and per the :144-145 tuples, the gas counter — is the
+# prior state: no partial octet ever lands, so a post-fault re-invocation sees
+# identical inputs (pvm.tex:65).
+def memory_access_gate(inspect: list, mutate: list, memory: Memory):
+    insp = {a % MEMORY_SIZE for a in inspect}
+    mut = {a % MEMORY_SIZE for a in mutate}
+    x = set()
+    for a in insp | mut:
+        page = memory._page(a)
+        if (a in insp and page is None) or (a in mut and page != "W"):
+            x.add(a)
+    if not x:
+        return None
+    m_ = min(x)
+    if m_ < MIN_ADDRESS:
+        return "panic"
+    return ("fault", MEMORY_PAGE_SIZE * (m_ // MEMORY_PAGE_SIZE))
+
+
 # A.3 (Ψ₁, pvm.tex:131-135). Returns (ε, ı′, g′) with ε ∈ {continue, halt,
-# panic} — fault/host are reserved for the access gate and the host-call seam,
-# and oog is the Ψ loop's check (g′ < 0, pvm.tex:43). registers/memory mutate
+# panic} ∪ {("fault", page), ("host", id)} — the pairs ride ε (GP's
+# {fault, host} × pvmreg, pvm.tex:145); oog is the Ψ loop's check
+# (g′ < 0, pvm.tex:43). registers/memory mutate
 # in place; on halt/panic ı′ references the instruction that caused the exit
 # (pvm.tex:65) and the full Ψ zeroes it for final halts (pvm.tex:44).
 def single_step_state_transition(
@@ -140,8 +219,14 @@ def single_step_state_transition(
         if instr_opcode == 0:
             exit_, next_i = "panic", i
     elif instr_type == InstructionTypes.ONE_IMM:
-        # TODO: This isn't implemented yet, looks like a host function
-        pass
+        imm_len = min(4, skip_length)
+        imm = signed_extension(
+            util.decode_fixed(
+                program.instruction_data[i + 1 : i + 1 + imm_len], imm_len
+            ),
+            imm_len,
+        )
+        flow = instr_method(imm)
     elif instr_type == InstructionTypes.ONE_REG_ONE_EXT_IMM:
         r_A = min(12, program.instruction_data[i + 1] % 16)
         value = util.decode_fixed(program.instruction_data[i + 2 : i + 2 + 8], 8)
@@ -162,6 +247,14 @@ def single_step_state_transition(
             ),
             imm2_len,
         )
+        # A.3 gate before any octet moves (pvm.tex:139-145)
+        verdict = memory_access_gate(
+            [],
+            [imm + o for o in range(MEMORY_OCTET_WIDTHS[instr_opcode])],
+            memory,
+        )
+        if verdict is not None:
+            return (verdict, i, gas)
         instr_method(memory, imm, imm2)
     elif instr_type == InstructionTypes.ONE_OFFSET:
         # TODO: handle this when understanding how host functions work
@@ -195,6 +288,14 @@ def single_step_state_transition(
         elif instr_opcode == 51:
             instr_method(registers, reg_addr, imm)
         else:
+            # 52-58 load (inspection), 59-62 store (mutation), at the absolute
+            # sext'd address, width per the A.2 tables
+            width = MEMORY_OCTET_WIDTHS[instr_opcode]
+            inspect = [imm + o for o in range(width)] if instr_opcode <= 58 else []
+            mutate = [imm + o for o in range(width)] if instr_opcode >= 59 else []
+            verdict = memory_access_gate(inspect, mutate, memory)
+            if verdict is not None:
+                return (verdict, i, gas)
             instr_method(registers, reg_addr, memory, imm)
     elif instr_type == InstructionTypes.ONE_REG_TWO_IMM:
         reg_addr = min(12, program.instruction_data[i + 1] % 16)
@@ -213,6 +314,17 @@ def single_step_state_transition(
             ),
             imm2_len,
         )
+        # 70-73: μ[reg_A + imm_X] — reg_A is the register VALUE (pvm.tex:359ff)
+        verdict = memory_access_gate(
+            [],
+            [
+                registers[reg_addr] + imm + o
+                for o in range(MEMORY_OCTET_WIDTHS[instr_opcode])
+            ],
+            memory,
+        )
+        if verdict is not None:
+            return (verdict, i, gas)
         instr_method(registers, reg_addr, memory, imm, imm2)
     elif instr_type == InstructionTypes.ONE_REG_ONE_IMM_ONE_OFFSET:
         reg_addr = min(12, program.instruction_data[i + 1] % 16)
@@ -235,6 +347,8 @@ def single_step_state_transition(
         )
         flow = instr_method(i, offset, registers, reg_addr, imm)
     elif instr_type == InstructionTypes.TWO_REGS:
+        # register-only; sbrk (101) manages its own writable(μ′) window and is
+        # deliberately NOT gated (it would panic on the pages it grows)
         dest_reg_addr = min(12, program.instruction_data[i + 1] % 16)
         reg_addr = min(12, program.instruction_data[i + 1] // 16)
         if instr_opcode == 101:
@@ -251,6 +365,20 @@ def single_step_state_transition(
             ),
             imm_len,
         )
+        if instr_opcode in MEMORY_OCTET_WIDTHS:  # 120-130, the _ind family
+            # base = registers[reg2] (B = the HIGH nibble, A.2), offset imm
+            window = [
+                registers[reg2_addr] + imm + o
+                for o in range(MEMORY_OCTET_WIDTHS[instr_opcode])
+            ]
+            verdict = memory_access_gate(
+                window if instr_opcode >= 124 else [],  # loads inspect
+                window if instr_opcode <= 123 else [],  # stores mutate
+                memory,
+            )
+            if verdict is not None:
+                return (verdict, i, gas)
+        # 131-161 ALU-imm are register-only (handlers ignore their memory arg)
         instr_method(registers, reg1_addr, reg2_addr, memory, imm)
     elif instr_type == InstructionTypes.TWO_REGS_ONE_OFFSET:
         reg1_addr = min(12, program.instruction_data[i + 1] % 16)
@@ -310,6 +438,12 @@ def single_step_state_transition(
                 exit_, next_i = "continue", new_i
             else:
                 exit_, next_i = "panic", i
+        elif reason == "host":
+            # A.2 row 10 / Ψ_H (pvm.tex:264, :729-740): ε = ("host", ν_X) with
+            # ı = the causing instruction (pvm.tex:45). new_i carries the id
+            # here; the Ψ loop services the call and advances at ı+1+skip(ı)
+            # unless the host's verdict ends the machine.
+            exit_, next_i = ("host", new_i), i
         elif reason in ("halt", "panic"):
             exit_, next_i = reason, new_i
         # reason == "continue" → the ¬C branch: the default above remains the
@@ -416,17 +550,60 @@ def skip_to_next_instruction(i: int, opcode_bitmask: list[bool]) -> int:
     return MAX_INSTRUCTION_LENGTH
 
 
-# GP A.1
+# A.1 (Ψ, pvm.tex:39-50) driven as Ψ_H (pvm.tex:715-747): step while ε =
+# continue; a host-call exit (ε = ("host", ν_X)) is serviced by the host
+# mutator — fee + record, the item-8 seam — with the machine advancing at
+# ı + 1 + skip(ı) (pvm.tex:729) or ending with the host's verdict (:738); a
+# fault or an unserviced host call propagates verbatim, since plain Ψ stops
+# where Ψ_H would continue. oog is the g′ < 0 boundary (:43), checked BEFORE
+# each step so the refused instruction is never charged (gas_used == budget).
+# Returns (exit, ı_final, gas_final, host_calls) — ı zeroed on final
+# halt/panic (:44); registers/memory and the host log mutate in place. The
+# mutator contract: f(host_id, gas, registers, memory, log) -> (verdict,
+# gas_after) with verdict ∈ {continue, halt, panic, oog} (pvm.tex:742); fees
+# and records live in the mutator (HostDispatch), never here.
 def invoke_pvm(
-    program_bytes: bytes, register_val: int, gas: int, registers: list[int], memory
-):
-    program = deblob(program_bytes)
-    out = single_step_state_transition(program, register_val, gas, registers, memory)
-    if out.result == "continue":
-        return invoke_pvm(program_bytes, out)
-    elif out.result == "out_of_gas":  # doesn't exist in GP 0.8
-        return (out_of_gas, register_val, out, registers, memory)
-    elif out.result == "panic" or out.result == "halt":
-        return (out, 0)
-    else:
-        pass
+    program,   # the GP p: a blob (bytes) or an already-decoded Code
+    iota: int = 0,
+    gas: int = 10**7,
+    registers: list[int] = None,
+    memory: Memory = None,
+    host_mutator=None,
+    host_calls: list | None = None,
+) -> tuple:
+    calls = [] if host_calls is None else host_calls
+    if not isinstance(program, Code):
+        # A.1 (pvm.tex:48-49): deblob's own try covers only finish(); its decode
+        # asserts escape as exceptions, which is the same blob-error verdict.
+        try:
+            program = deblob(program)
+        except Exception:
+            program = None
+        if not isinstance(program, Code):
+            return ("panic", 0, gas, calls)  # deblob error → panic (pvm.tex:49)
+    iota, gas = iota, gas
+    while True:
+        if gas < 1:
+            return ("oog", iota, gas, calls)
+        exit_, iota_next, gas_next = single_step_state_transition(
+            program, iota, gas, registers, memory
+        )
+        if isinstance(exit_, tuple):
+            label, value = exit_
+            if label == "host":
+                if host_mutator is None:
+                    return (exit_, iota_next, gas_next, calls)
+                verdict, gas = host_mutator(value, gas_next, registers, memory, calls)
+                if verdict != "continue":
+                    return (verdict, iota_next, gas, calls)  # the host ends it
+                iota = iota_next + 1 + skip_to_next_instruction(
+                    iota_next, program.opcode_bitmask
+                )  # :729
+                continue
+            return (exit_, iota_next, gas_next, calls)  # fault: propagate
+        if exit_ == "continue":
+            iota, gas = iota_next, gas_next
+            continue
+        if exit_ in ("halt", "panic"):
+            return (exit_, 0, gas_next, calls)  # :44 zeroes ı
+        return (exit_, iota_next, gas_next, calls)
