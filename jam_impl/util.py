@@ -111,8 +111,11 @@ class Decoder:
         return decode_fixed(self.take(n), n)
 
     def decode_bits(self, n: int) -> list[bool]:
-        octets = self.take(n // 8)
-        return [bool((octets[i // 8] >> (i % 7)) & 1) for i in range(n)]
+        # GP C bit packing (the blob's k field): ⌈n/8⌉ octets, bit i read as
+        # octet i//8 offset i%8, LSB-first; the last octet's high padding bits
+        # decode as the wire's zero tail.
+        octets = self.take((n + 7) // 8)
+        return [bool((octets[i // 8] >> (i % 8)) & 1) for i in range(n)]
 
     def hash32(self) -> bytes:
         return self.take(32)

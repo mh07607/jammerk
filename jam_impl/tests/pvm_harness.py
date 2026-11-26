@@ -68,6 +68,7 @@ Usage:
     uv run jam_impl/tests/pvm_harness.py            # default small set
     uv run python -m unittest jam_impl.tests.pvm_harness -v   # extraction legs
 """
+
 import dataclasses
 import glob
 import json
@@ -87,14 +88,15 @@ import jam_impl.util as util
 # fields so the extraction legs run; when the import works, this harness
 # hands HIS types to HIS core.
 try:
-    from jam_impl.pvm import Program  # pyright: ignore[reportAssignmentType]
+    from jam_impl.pvm import Code  # pyright: ignore[reportAssignmentType]
     from jam_impl.pvm import Memory  # pyright: ignore[reportAssignmentType]
+
     _PVM_IMPORTS = "jam_impl.pvm"
 except ImportError:
     from dataclasses import dataclass as _dc
 
     @_dc
-    class Program:  # pyright: ignore[reportAssignmentType]
+    class Code:  # pyright: ignore[reportAssignmentType]
         instruction_data: bytes
         jump_table: list
         opcode_bitmask: list
@@ -105,50 +107,64 @@ except ImportError:
         access: dict
 
         def read(self, address: int, length: int) -> list:
-            base = address % 2 ** 32
-            return [self.values.get((base + i) % 2 ** 32, 0) for i in range(length)]
+            base = address % 2**32
+            return [self.values.get((base + i) % 2**32, 0) for i in range(length)]
 
         def readable(self, start: int, length: int) -> bool:
-            return all((start + i) >> 12 in self.access
-                       and self.access[(start + i) >> 12] is not None
-                       for i in range(length))
+            return all(
+                (start + i) >> 12 in self.access
+                and self.access[(start + i) >> 12] is not None
+                for i in range(length)
+            )
 
         def writable(self, start: int, length: int) -> bool:
-            return all(self.access.get((start + i) >> 12) == "W"
-                       for i in range(length))
+            return all(self.access.get((start + i) >> 12) == "W" for i in range(length))
 
     _PVM_IMPORTS = "local stand-ins (jam_impl.pvm import cycle)"
 
 VECTOR_ROOT = os.path.join(REPO, "jamtestvectors", "stf", "accumulate", "tiny")
 DEFAULT_CASES = [
-    "process_one_immediate_report-1",   # (4364 gas, 1 accumulation) cleanest case
-    "queues_are_shifted-1",             # (4364, 1)
-    "same_code_different_services-1",   # (4298, 1)
-    "enqueue_and_unlock_chain_wraps-2", # (4333, 1) enqueue flavor
+    "process_one_immediate_report-1",  # (4364 gas, 1 accumulation) cleanest case
+    "queues_are_shifted-1",  # (4364, 1)
+    "same_code_different_services-1",  # (4298, 1)
+    "enqueue_and_unlock_chain_wraps-2",  # (4333, 1) enqueue flavor
 ]
-P = 4096          # page size            (GP Cpvmpagesize)
-Z = 2 ** 16       # zone size            (GP Cpvminitzonesize)
-I = 2 ** 24       # init input size      (GP Cpvminitinputsize)
+P = 4096  # page size            (GP Cpvmpagesize)
+Z = 2**16  # zone size            (GP Cpvminitzonesize)
+I = 2**24  # init input size      (GP Cpvminitinputsize)
 ECALLI_OPCODE = 10
 # GP 0.7.2 host-call ids (pvm_invocations.tex General Functions):
 HOST_NAMES = {
-    0: "gas", 1: "fetch", 2: "lookup", 3: "read", 4: "write", 5: "info",
+    0: "gas",
+    1: "fetch",
+    2: "lookup",
+    3: "read",
+    4: "write",
+    5: "info",
     6: "unknown-6",  # not defined in GP 0.7.2's accumulate dispatch
-    14: "bless", 15: "assign", 16: "designate", 17: "checkpoint", 18: "new",
-    19: "upgrade", 20: "transfer", 21: "eject", 22: "query",
+    14: "bless",
+    15: "assign",
+    16: "designate",
+    17: "checkpoint",
+    18: "new",
+    19: "upgrade",
+    20: "transfer",
+    21: "eject",
+    22: "query",
     100: "log",  # JIP-1: index 100 (level=r7, target=mu[r8..r8+r9], msg=mu[r10..r11])
 }
 TRANSFER_ID = 20
 LOG_ID = 100
 NO_FEE_IDS = {LOG_ID}  # this 0.7.1 bundle's README: log fee = 0 (JIP-1 >=0.7.2
-                       # charges 10 — if the gas gate is off by exactly +50 per
-                       # 5 log calls, flip this set)
+# charges 10 — if the gas gate is off by exactly +50 per
+# 5 log calls, flip this set)
 
 
 # ---------------------------------------------------------------------------
 # GP compact helpers (util.decode_compact is authoritative; local mirror for
 # the value bands is NOT needed — reuse util's, it handles the 7-bit band)
 # ---------------------------------------------------------------------------
+
 
 def enc_compact(x: int) -> bytes:
     """GP C.5 compact encode, mirroring util.decode_compact's bands."""
@@ -165,26 +181,27 @@ def enc_compact(x: int) -> bytes:
 # E3/E2/E4 fixed widths)
 # ---------------------------------------------------------------------------
 
+
 def uN_at(b: bytes, off: int, n: int) -> int:
-    return util.decode_fixed(b[off:off + n], n)
+    return util.decode_fixed(b[off : off + n], n)
 
 
 def strip_metadata(blob: bytes):
     """compact(meta_len) ‖ metadata … → (dict-ish meta, p_without_meta).
     Returns (meta_bytes, rest) where rest starts at E3(|o|)."""
     mlen, off = util.decode_compact(blob, 0)
-    meta = blob[off:off + mlen]
-    return meta, blob[off + mlen:]
+    meta = blob[off : off + mlen]
+    return meta, blob[off + mlen :]
 
 
 def parse_standard_p(p: bytes):
     """GP Y's p layout → (o, w, z, s, inner)."""
     lo, lw, lz, ls = uN_at(p, 0, 3), uN_at(p, 3, 3), uN_at(p, 6, 2), uN_at(p, 8, 3)
-    o = p[11:11 + lo]
-    w = p[11 + lo:11 + lo + lw]
+    o = p[11 : 11 + lo]
+    w = p[11 + lo : 11 + lo + lw]
     off = 11 + lo + lw
     lic = uN_at(p, off, 4)
-    inner = p[off + 4:off + 4 + lic]
+    inner = p[off + 4 : off + 4 + lic]
     assert len(inner) == lic, "standard-p inner size overflow"
     assert off + 4 + lic == len(p), "standard-p trailing bytes"
     return o, w, lz, ls, inner
@@ -197,13 +214,14 @@ def parse_gp_blob(inner: bytes):
     z = inner[off]
     off += 1
     lc, off = util.decode_compact(inner, off)
-    j = [util.decode_fixed(inner[off + i * z: off + (i + 1) * z], z)
-         for i in range(lj)]
+    j = [
+        util.decode_fixed(inner[off + i * z : off + (i + 1) * z], z) for i in range(lj)
+    ]
     off += lj * z
-    c = inner[off:off + lc]
+    c = inner[off : off + lc]
     off += lc
     lm = (lc + 7) // 8
-    k = inner[off:off + lm]
+    k = inner[off : off + lm]
     assert len(k) == lm, f"k expected {lm} octets, got {len(k)}"
     assert off + lm == len(inner), "gp-blob trailing bytes"
     mask = []
@@ -217,6 +235,7 @@ def parse_gp_blob(inner: bytes):
 # Accumulate invocation init (pvm_invocations.tex eq:accinvocation + eq:memlayout)
 # ---------------------------------------------------------------------------
 
+
 def ceil_page(x: int) -> int:
     return P * ((x + P - 1) // P)
 
@@ -227,9 +246,9 @@ def ceil_zone(x: int) -> int:
 
 def standard_registers(a: bytes) -> list:
     r = [0] * 13
-    r[0] = 2 ** 32 - 2 ** 16
-    r[1] = 2 ** 32 - 2 * Z - I
-    r[7] = 2 ** 32 - Z - I
+    r[0] = 2**32 - 2**16
+    r[1] = 2**32 - 2 * Z - I
+    r[7] = 2**32 - Z - I
     r[8] = len(a)
     return r
 
@@ -241,12 +260,12 @@ def standard_memory(o: bytes, w: bytes, z: int, s: int, a: bytes) -> Memory:
     'z Cpvmpagesize' extra writable scratch follows the rw data)."""
     mem = Memory(values={}, access={})
     ro_base, rw_base = Z, 2 * Z + ceil_zone(len(o))
-    st_base = 2 ** 32 - 2 * Z - I - ceil_page(s)
-    ar_base = 2 ** 32 - Z - I
+    st_base = 2**32 - 2 * Z - I - ceil_page(s)
+    ar_base = 2**32 - Z - I
 
     def put(base: int, blob: bytes, access: str, pages: int):
         for i, octet in enumerate(blob):
-            mem.values[(base + i) % 2 ** 32] = octet
+            mem.values[(base + i) % 2**32] = octet
         for pg in range(pages):
             mem.access[(base // P) + pg] = access
 
@@ -268,6 +287,7 @@ def make_args(t: int, s: int, n_items: int) -> bytes:
 # Case extraction
 # ---------------------------------------------------------------------------
 
+
 @dataclasses.dataclass
 class AccumCase:
     name: str
@@ -278,7 +298,7 @@ class AccumCase:
     t: int
     n_items: int
     n_reports: int
-    program: Program
+    program: Code
     ro: bytes
     rw: bytes
     stack_pages: int
@@ -315,7 +335,7 @@ def load_case(name: str) -> AccumCase:
     meta, p = strip_metadata(blob)
     o, w, z, s, inner = parse_standard_p(p)
     j, c, k, mask = parse_gp_blob(inner)
-    program = Program(instruction_data=c, jump_table=j, opcode_bitmask=mask)
+    program = Code(instruction_data=c, jump_table=j, opcode_bitmask=mask)
     n_reports = len(d["input"]["reports"])
     t = d["input"]["slot"]
     # accumulate inputs i = this service's work results across the reports
@@ -331,19 +351,39 @@ def load_case(name: str) -> AccumCase:
         eg = g_post - (g_pre or 0)
     pw = _diff_writes(d, acc["id"])
     return AccumCase(
-        name=name, json=d, service_id=acc["id"], code_blob=blob, code_hash=ch,
-        t=t, n_items=n_items, n_reports=n_reports, program=program, ro=o, rw=w,
+        name=name,
+        json=d,
+        service_id=acc["id"],
+        code_blob=blob,
+        code_hash=ch,
+        t=t,
+        n_items=n_items,
+        n_reports=n_reports,
+        program=program,
+        ro=o,
+        rw=w,
         stack_pages=s,
-        args=a, registers=registers, memory=memory, expected_gas=eg,
+        args=a,
+        registers=registers,
+        memory=memory,
+        expected_gas=eg,
         expected_writes=pw,
     )
 
 
 def _diff_writes(d: dict, sid: int) -> list:
-    pre = {e["key"]: e["value"] for a in d["pre_state"]["accounts"]
-           if a["id"] == sid for e in a["data"]["storage"]}
-    post = {e["key"]: e["value"] for a in d["post_state"]["accounts"]
-            if a["id"] == sid for e in a["data"]["storage"]}
+    pre = {
+        e["key"]: e["value"]
+        for a in d["pre_state"]["accounts"]
+        if a["id"] == sid
+        for e in a["data"]["storage"]
+    }
+    post = {
+        e["key"]: e["value"]
+        for a in d["post_state"]["accounts"]
+        if a["id"] == sid
+        for e in a["data"]["storage"]
+    }
     out = []
     for k in post:
         if post[k] != pre.get(k):
@@ -355,7 +395,8 @@ def _diff_writes(d: dict, sid: int) -> list:
 # Static census: instruction count + ecalli host-call histogram
 # ---------------------------------------------------------------------------
 
-def census(program: Program):
+
+def census(program: Code):
     """Walk instruction starts via the expanded mask; return (n_instr,
     n_host_calls, host_histogram, first_opcodes)."""
     mask, c = program.opcode_bitmask, program.instruction_data
@@ -379,7 +420,7 @@ def census(program: Program):
             l = min(4, nxt - i - 1)
             # static raw LE read (ids 0..22 are small positive; elided-octet
             # sext semantics live in the core)
-            imm = int.from_bytes(bytes(c[i + 1:i + 1 + l]) or b"\x00", "little")
+            imm = int.from_bytes(bytes(c[i + 1 : i + 1 + l]) or b"\x00", "little")
             hosts[imm] = hosts.get(imm, 0) + 1
             i = nxt
             continue
@@ -390,6 +431,7 @@ def census(program: Program):
 # ---------------------------------------------------------------------------
 # The stub you replace with your Ψ loop
 # ---------------------------------------------------------------------------
+
 
 @dataclasses.dataclass
 class PvmRun:
@@ -410,7 +452,9 @@ def run_accumulate_case(case: AccumCase) -> PvmRun:
       - ecalli = host call; the harness's HostDispatch (below) names them
       - oog/panic end the run exceptionally; halt returns r7 (accumulate yield)
     """
-    raise NotImplementedError("PVM core stub — point run_accumulate_case at your Ψ loop")
+    raise NotImplementedError(
+        "PVM core stub — point run_accumulate_case at your Ψ loop"
+    )
 
 
 class HostDispatch:
@@ -435,6 +479,7 @@ class HostDispatch:
 # Driver — house style: PASS/FAIL/PENDING/CRASH rows, never one-kills-all
 # ---------------------------------------------------------------------------
 
+
 def _fmt_writes(ws):
     return "; ".join(f"{k[:14]}…({n}B)" for k, n, _ in ws) or "∅"
 
@@ -443,27 +488,59 @@ def run_vector(case: AccumCase) -> None:
     print(f"\n=== {case.name}")
     rows = []
     n_instr, hosts, starts = census(case.program)
-    j_ok = all(0 <= e < len(case.program.instruction_data) for e in case.program.jump_table)
-    rows.append(("PASS" if len(case.code_blob) > 0 and case.program.jump_table else "FAIL",
-                 f"blob extracted: {len(case.code_blob)}B, j={len(case.program.jump_table)}"
-                 f" (z-entries ok={j_ok}), c={len(case.program.instruction_data)}B,"
-                 f" mask bits set={sum(case.program.opcode_bitmask)}"))
-    rows.append(("INFO", f"hash blake2b-256 == code_hash ✓, service {case.service_id},"
-                 f" slot t={case.t}, items={case.n_items}"))
-    rows.append(("INFO", f"instructions={n_instr}, ecalli census={hosts or '∅'},"
-                 f" first starts={starts[:3]}"))
-    rows.append(("INFO", f"args a={case.args.hex()} ({len(case.args)}B, at r7),"
-                 f" gas budget (stats a.1 diff)={case.expected_gas}"))
-    rows.append(("INFO", f"expected storage writes: {_fmt_writes(case.expected_writes)}"))
+    j_ok = all(
+        0 <= e < len(case.program.instruction_data) for e in case.program.jump_table
+    )
+    rows.append(
+        (
+            "PASS" if len(case.code_blob) > 0 and case.program.jump_table else "FAIL",
+            f"blob extracted: {len(case.code_blob)}B, j={len(case.program.jump_table)}"
+            f" (z-entries ok={j_ok}), c={len(case.program.instruction_data)}B,"
+            f" mask bits set={sum(case.program.opcode_bitmask)}",
+        )
+    )
+    rows.append(
+        (
+            "INFO",
+            f"hash blake2b-256 == code_hash ✓, service {case.service_id},"
+            f" slot t={case.t}, items={case.n_items}",
+        )
+    )
+    rows.append(
+        (
+            "INFO",
+            f"instructions={n_instr}, ecalli census={hosts or '∅'},"
+            f" first starts={starts[:3]}",
+        )
+    )
+    rows.append(
+        (
+            "INFO",
+            f"args a={case.args.hex()} ({len(case.args)}B, at r7),"
+            f" gas budget (stats a.1 diff)={case.expected_gas}",
+        )
+    )
+    rows.append(
+        ("INFO", f"expected storage writes: {_fmt_writes(case.expected_writes)}")
+    )
     try:
         run = run_accumulate_case(case)
         if case.expected_gas is not None:
             gate_gas = "PASS" if run.gas_used == case.expected_gas else "FAIL"
-            rows.append((gate_gas, f"gas_used={run.gas_used} vs expected={case.expected_gas}"))
+            rows.append(
+                (gate_gas, f"gas_used={run.gas_used} vs expected={case.expected_gas}")
+            )
         else:
-            rows.append(("INFO", "gas gate n/a (vector carries no statistics for the service)"))
-        rows.append(("INFO", f"exit={run.exit}, r7={run.r7_final},"
-                     f" hosts={[(h[1]) for h in run.host_calls][:10]}"))
+            rows.append(
+                ("INFO", "gas gate n/a (vector carries no statistics for the service)")
+            )
+        rows.append(
+            (
+                "INFO",
+                f"exit={run.exit}, r7={run.r7_final},"
+                f" hosts={[(h[1]) for h in run.host_calls][:10]}",
+            )
+        )
     except NotImplementedError:
         rows.append(("PENDING", "run_accumulate_case is the stub — core not landed"))
     except Exception as e:  # noqa: BLE001 — one bad vector never kills the set
@@ -492,6 +569,7 @@ if __name__ == "__main__":
 # Extraction legs as unittest — these run TODAY, before the core lands
 # ---------------------------------------------------------------------------
 
+
 class PvmHarnessExtraction(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -499,8 +577,10 @@ class PvmHarnessExtraction(unittest.TestCase):
         cls.primary = load_case(DEFAULT_CASES[0])
 
     def test_code_hash_whisk_is_blake2b(self):
-        self.assertEqual(hashlib.blake2b(self.chain.code_blob,
-                                        digest_size=32).hexdigest(), self.chain.code_hash)
+        self.assertEqual(
+            hashlib.blake2b(self.chain.code_blob, digest_size=32).hexdigest(),
+            self.chain.code_hash,
+        )
 
     def test_mask_anchor_first_octet(self):
         c, m = self.chain.program.instruction_data, self.chain.program.opcode_bitmask
@@ -520,27 +600,32 @@ class PvmHarnessExtraction(unittest.TestCase):
 
     def test_standard_register_setup(self):
         r = self.chain.registers
-        self.assertEqual(r[0], 2 ** 32 - 2 ** 16)
-        self.assertEqual(r[7], 2 ** 32 - 2 ** 16 - 2 ** 24)
+        self.assertEqual(r[0], 2**32 - 2**16)
+        self.assertEqual(r[7], 2**32 - 2**16 - 2**24)
         self.assertEqual(r[8], len(self.chain.args))
 
     def test_args_region_readable(self):
-        ar_base = 2 ** 32 - 2 ** 16 - 2 ** 24
+        ar_base = 2**32 - 2**16 - 2**24
         self.assertTrue(self.chain.memory.readable(ar_base, len(self.chain.args)))
         got = bytes(self.chain.memory.read(ar_base, len(self.chain.args)))
         self.assertEqual(got, self.chain.args)
 
     def test_rw_region_writable(self):
-        rw_base = 2 * 2 ** 16 + (2 ** 16) * ((len(self.chain.ro) + 2 ** 16 - 1) // 2 ** 16)
+        rw_base = 2 * 2**16 + (2**16) * ((len(self.chain.ro) + 2**16 - 1) // 2**16)
         self.assertTrue(self.chain.memory.writable(rw_base, 2))
         w_span = ((len(self.chain.rw) // 4096 + 1) * 4096) + 2 * 4096  # rnp(|w|) + z·P
         self.assertTrue(self.chain.memory.writable(rw_base, w_span))
-        self.assertFalse(self.chain.memory.writable(rw_base + w_span, 1),
-                         "zone gap beyond rnp(|w|)+z·P is inaccessible")
+        self.assertFalse(
+            self.chain.memory.writable(rw_base + w_span, 1),
+            "zone gap beyond rnp(|w|)+z·P is inaccessible",
+        )
 
     def test_expected_gas_positive_for_primary_case(self):
-        self.assertEqual(self.primary.expected_gas, 4364,
-                         "process_one_immediate_report-1 statistics a.1")
+        self.assertEqual(
+            self.primary.expected_gas,
+            4364,
+            "process_one_immediate_report-1 statistics a.1",
+        )
 
     def test_host_fee_table(self):
         hd = HostDispatch()

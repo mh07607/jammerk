@@ -1,6 +1,9 @@
 import jam_impl.util as util
 from jam_impl.pvm import (
+    MEMORY_PAGE_SIZE,
     Memory,
+    MEMORY_PAGES,
+    MIN_ADDRESS,
     PVMState,
     MEMORY_SIZE,
     branch,
@@ -62,9 +65,16 @@ def jump(i: int, imm: int):
 
 
 # 50 - 62
-# TODO:
-def jump_ind(reg_addr: int, imm: int):
-    pass
+def jump_ind(
+    i: int,
+    jump_table: list[int],
+    basic_block_and_termination_indices: list[int],
+    register: int,
+    imm: int,
+):
+    return dynamic_jump(
+        i, jump_table, basic_block_and_termination_indices, (register + imm) % 2**32
+    )
 
 
 def load_imm(registers: list, reg_addr: int, imm: int):
@@ -197,8 +207,46 @@ def move_reg(registers: list, dest_reg_addr: int, reg_addr: int):
 
 
 # TODO:
-def sbrk(registers: list, dest_reg_addr: int, reg_addr: int):
-    pass
+def sbrk(registers: list, dest_reg_addr: int, reg_addr: int, memory: Memory):
+    # GP 0.7.2 pvm.tex:437-444, 457 — minimal x ≥ heap_floor with the window
+    # currently not readable, then its pages become writable
+    n = registers[reg_addr]
+    if n == 0 or n >= MEMORY_SIZE:
+        return "panic"  # empty window / window covering the whole cyclic space: no valid x (OUR-ADVICE)
+    p = memory.heap_floor // MEMORY_PAGE_SIZE
+    for _ in range(
+        len(memory.access) + 1
+    ):  # each failed candidate jumps past >= 1 mapped page
+        while (
+            p % MEMORY_PAGES
+        ) in memory.access:  # any x inside a mapped page reads an octet
+            p += 1
+        x = (p % MEMORY_PAGES) * MEMORY_PAGE_SIZE
+        if x < memory.heap_floor:
+            return "panic"  # ring exhausted; only gaps below the heap remain
+        # a mapped page blocks the window iff its first octet lies within n cyclic
+        # octets of x — addresses wrap at 2^32, matching _page's cyclic subscript
+        blockers = [
+            q for q in memory.access if ((q * MEMORY_PAGE_SIZE) - x) % MEMORY_SIZE < n
+        ]
+        if not blockers:
+            break
+        p = max(blockers) + 1
+    else:
+        return "panic"  # no gap admits the window (n wrapping over mapped pages)
+    if x % MEMORY_SIZE < MIN_ADDRESS:
+        return "panic"  # access gate, 0.7.2 tex pvm.tex:137-145
+    q = p
+    while (
+        q * MEMORY_PAGE_SIZE < x + n
+    ):  # mu -> mu': the allocation writable(mu') presumes; keys stay in _page's range
+        memory.access[q % MEMORY_PAGES] = "W"
+        q += 1
+    registers[dest_reg_addr] = x
+    # for n in range(memory.heap_floor, 2**64, MEMORY_PAGE_SIZE):
+    #     if memory.writable(n, registers[reg_addr]):
+    #         break
+    # registers[dest_reg_addr] = n
 
 
 def count_set_bits_64(registers: list, dest_reg_addr: int, reg_addr: int):
@@ -646,7 +694,7 @@ def div_u_32(registers: list[int], regA_addr: int, regB_addr: int, regD_addr: in
 
 def div_s_32(registers: list[int], regA_addr: int, regB_addr: int, regD_addr: int):
     a = to_signed(registers[regA_addr] % 2**32, 4)
-    b = to_signed(registers[regA_addr] % 2**32, 4)
+    b = to_signed(registers[regB_addr] % 2**32, 4)
     if b == 0:
         registers[regD_addr] = 2**64 - 1
     elif a == -(2**31) and b == -1:
@@ -666,7 +714,7 @@ def rem_u_32(registers: list[int], regA_addr: int, regB_addr: int, regD_addr: in
 
 def rem_s_32(registers: list[int], regA_addr: int, regB_addr: int, regD_addr: int):
     a = to_signed(registers[regA_addr] % 2**32, 4)
-    b = to_signed(registers[regA_addr] % 2**32, 4)
+    b = to_signed(registers[regB_addr] % 2**32, 4)
     if a == -(2**31) and b == -1:
         registers[regD_addr] = 0
     else:
@@ -675,7 +723,7 @@ def rem_s_32(registers: list[int], regA_addr: int, regB_addr: int, regD_addr: in
 
 def shlo_l_32(registers: list[int], regA_addr: int, regB_addr: int, regD_addr: int):
     registers[regD_addr] = signed_extension(
-        (registers[regA_addr] * 2 ** (registers[regB_addr] % 32)) * 2**32, 4
+        (registers[regA_addr] * 2 ** (registers[regB_addr] % 32)) % 2**32, 4
     )
 
 
