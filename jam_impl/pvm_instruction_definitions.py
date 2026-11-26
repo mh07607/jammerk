@@ -44,7 +44,7 @@ def load_imm_64(registers: list, r_A: int, value: int):
 
 
 def store_imm_u8(memory: Memory, imm1: int, imm2: int):
-    memory.write(imm1, list(util.u8(imm1 % 2**8)))
+    memory.write(imm1, list(util.u8(imm2 % 2**8)))
 
 
 def store_imm_u16(memory: Memory, imm1: int, imm2: int):
