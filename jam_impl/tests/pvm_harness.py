@@ -442,18 +442,33 @@ class PvmRun:
 
 
 def run_accumulate_case(case: AccumCase) -> PvmRun:
-    """← THE STUB. Implement your Ψ_A machine loop here (or re-point this at
-    your jam_impl/pvm.py entry). Inputs are ready on `case`: program (expanded
-    mask + jump table), registers (standard init), memory (zones + args at
-    r7), expected_gas budget, and the host-call fee rules in the docstring.
+    """← WIRED to the Ψ loop (jam_impl/pvm.py invoke_pvm). The machine runs
+    from PC = 0 on the case's standard-init state; host-call exits are
+    serviced by a HostDispatch adapter — fee per this bundle's rules (log
+    free, transfer 10+r9), (id, name) recorded in call order, `continue`
+    verdict — and a fault exit folds into `panic` for this run vocabulary."""
+    import jam_impl.pvm as pvm  # lazy: keeps this file importable either way
 
-    Required semantics for the gate to be exact:
-      - 1 gas per instruction, fee 10 per host call (+r9 for transfer id 20)
-      - ecalli = host call; the harness's HostDispatch (below) names them
-      - oog/panic end the run exceptionally; halt returns r7 (accumulate yield)
-    """
-    raise NotImplementedError(
-        "PVM core stub — point run_accumulate_case at your Ψ loop"
+    dispatch = HostDispatch()
+    host_calls: list = []
+    budget = case.expected_gas if case.expected_gas is not None else util.MAX_GAS
+
+    def host_mutator(host_id, gas_after_step, registers, memory, log):
+        fee = dispatch.fee(host_id, registers)  # 10 base; 10+r9 transfers; log free
+        log.append([host_id, dispatch.name(host_id)])
+        return "continue", gas_after_step - fee
+
+    exit_, _iota, gas_final, host_calls = pvm.invoke_pvm(
+        case.program, 0, budget, case.registers, case.memory,  # pyright: ignore[reportArgumentType] — the lazy cycle fix binds HIS real types at runtime
+        host_mutator=host_mutator, host_calls=host_calls,
+    )
+    if isinstance(exit_, tuple):
+        exit_ = exit_[0]  # ("fault", page) → "fault"; hosts never surface
+    return PvmRun(
+        exit="panic" if exit_ == "fault" else exit_,
+        gas_used=budget - gas_final,
+        host_calls=host_calls,
+        r7_final=case.registers[7],
     )
 
 

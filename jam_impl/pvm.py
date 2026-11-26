@@ -1,12 +1,15 @@
 from dataclasses import dataclass
 from functools import cached_property
+from typing import TYPE_CHECKING
 import math
 
 import jam_impl.util as util
-from jam_impl.pvm_instruction_mapping import (
-    INSTRUCTION_TYPE_AND_METHOD,
-    InstructionTypes,
-)
+
+if TYPE_CHECKING:  # runtime resolves these lazily via module __getattr__
+    from jam_impl.pvm_instruction_mapping import (
+        INSTRUCTION_TYPE_AND_METHOD,
+        InstructionTypes,
+    )
 
 MIN_ADDRESS = 2**16
 MAX_INSTRUCTION_LENGTH = 24
@@ -73,6 +76,43 @@ MEMORY_OCTET_WIDTHS = {
     129: 4,
     130: 8,  # load_ind
 }
+
+
+def __getattr__(name: str):
+    # PEP 562 lazy resolution: pvm ← pvm_instruction_mapping ← defs ← pvm is a
+    # top-level import cycle — defs legitimately imports the core types from
+    # here, so the dispatch tables resolve at FIRST USE and cache as plain
+    # globals (one lazy hop; callers see no difference).
+    if name in ("INSTRUCTION_TYPE_AND_METHOD", "InstructionTypes"):
+        from jam_impl.pvm_instruction_mapping import (
+            INSTRUCTION_TYPE_AND_METHOD,
+            InstructionTypes,
+        )
+        globals()[name] = {
+            "INSTRUCTION_TYPE_AND_METHOD": INSTRUCTION_TYPE_AND_METHOD,
+            "InstructionTypes": InstructionTypes,
+        }[name]
+        return globals()[name]
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+_TABLES = None
+
+
+def _instruction_tables():
+    # first-use resolution (see __getattr__): intra-module lookups do NOT go
+    # through module __getattr__, so the dispatch functions bind the tables
+    # explicitly once per call — free after the first (sys.modules cache).
+    global _TABLES
+    if _TABLES is None:
+        from jam_impl.pvm_instruction_mapping import (
+            INSTRUCTION_TYPE_AND_METHOD,
+            InstructionTypes,
+        )
+        _TABLES = (INSTRUCTION_TYPE_AND_METHOD, InstructionTypes)
+    return _TABLES
+
+
 MEMORY_SIZE = 2**32
 MEMORY_PAGE_SIZE = 2**12
 MEMORY_PAGES = MEMORY_SIZE // MEMORY_PAGE_SIZE  # pages in the full 32-bit address space
@@ -94,6 +134,7 @@ class Code:
     # Memoized as a set: the A.17 target check runs once per branch instruction.
     @cached_property
     def _basic_block_set(self) -> frozenset:
+        INSTRUCTION_TYPE_AND_METHOD, _ = _instruction_tables()
         c = self.instruction_data
         k = self.opcode_bitmask
         starts = {0}
@@ -196,6 +237,7 @@ def single_step_state_transition(
     # otherwise fault if RAM is inaccessible
     # default case
     # memory and registors don't change
+    INSTRUCTION_TYPE_AND_METHOD, InstructionTypes = _instruction_tables()
     # A.2 (pvm.tex:220-229): past the padded instruction stream (pvm.tex:89-92)
     # or with kₙ = 0 / cₙ ∉ U, the machine behaves as-if opcode 0, i.e. traps.
     if i >= len(program.instruction_data) or (
@@ -478,6 +520,11 @@ def to_bits_reversed(x: int, n: int) -> list:
 
 # A.16
 def signed_extension(x: int, n: int) -> int:
+    # sext domain includes n = 0 (GP 0.7.2 pvm.tex:192): a zero-octet value is
+    # x = 0 and the 2**(8·0−1) denominator would float-div in Python (0 // 0.5
+    # → 0.0) — sext_0(x) = x, keeping registers int-typed.
+    if n == 0:
+        return x
     return x + (x // 2 ** (8 * n - 1)) * (2**64 - 2 ** (8 * n))
 
 
